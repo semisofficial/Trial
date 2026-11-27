@@ -463,6 +463,17 @@ async function updateOrderStatus(id, status) {
     if (status !== previous.status && !transitions[previous.status]?.has(status)) {
       throw orderError(`Order cannot move from ${previous.status} to ${status}`, "INVALID_STATUS_TRANSITION");
     }
+    // Reopening a declined order (declined -> pending) returns it to the
+    // Pending tab exactly as it was ordered: same lines, prices, total, invoice
+    // number and share link. Its stock was already put back when it was
+    // declined, and pending orders hold none, so no inventory changes here; a
+    // later Accept deducts afresh. Payment starts again as unpaid because
+    // pending orders cannot carry a payment record. Archived orders stay
+    // archived: the Pending tab does not show them, so reopening one would hide it.
+    const reopening = previous.status === "declined" && status === "pending";
+    if (reopening && previous.archived) {
+      throw orderError("Archived orders can't be moved back to Pending.", "INVALID_STATUS_TRANSITION");
+    }
     let reserved = previous.stock_reserved;
     if (status !== previous.status) {
       if (status === "accepted" && !reserved) {
@@ -475,10 +486,12 @@ async function updateOrderStatus(id, status) {
       }
     }
     const updated = await client.query(
-      `UPDATE orders o SET status = $1, stock_reserved = $2 WHERE o.id = $3
+      `UPDATE orders o SET status = $1, stock_reserved = $2,
+         payment_status = CASE WHEN $4::boolean THEN 'unpaid' ELSE o.payment_status END
+       WHERE o.id = $3
        RETURNING o.*, (SELECT phone FROM customers WHERE id=o.customer_id) AS customer_phone,
          (SELECT name FROM customers WHERE id=o.customer_id) AS customer_name`,
-      [status, reserved, id]
+      [status, reserved, id, reopening]
     );
     if (status === "completed" && previous.status !== "completed") {
       await client.query(

@@ -20,6 +20,7 @@ Save,
   ArrowLeftRight,
   Plus,
   Minus,
+  RotateCcw,
 } from "lucide-react";
 import {
   FONTS,
@@ -59,6 +60,7 @@ import { normalizeSummaryRows, summaryInRange, summaryTotals, groupSummary } fro
 
 import { formatIndiaDate, formatIndiaDateTime, indiaCalendarDateKey, indiaRangeBounds, indiaWeekLabel } from "./lib/dateTime.js";
 import ItemsManager from "./components/ItemsManager.jsx";
+import { deliveryTimeHasStarted } from "./lib/orderTiming.js";
 
 /* ---------------------------------------------------------
    Admin dashboard (secret route /nashi)
@@ -230,6 +232,29 @@ export default function Admin() {
       if (!committed && order) {
         setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, status: order.status } : o)));
       }
+    }
+    return committed;
+  };
+
+  // Bring an order that was declined by mistake back to Pending. The server
+  // keeps its lines, prices, total and invoice number, changes no stock (it
+  // was put back on decline) and resets payment to Not paid. In Pending it can
+  // be edited, accepted or declined again like any other pending order.
+  const reopenDeclinedOrder = async (order) => {
+    const confirmed = window.confirm(
+      `Move this declined order back to Pending?\n\n` +
+      `${order.customer.name} · ${order.id} · ${rupee(order.total)}\n\n` +
+      `Its items and prices stay the same and no stock changes until you accept it. ` +
+      `Payment is reset to Not paid.`
+    );
+    if (!confirmed) return;
+    // Drop any editor state left over from before the decline, so the order
+    // opens with its saved lines.
+    setOrderDrafts((current) => { const next = { ...current }; delete next[order.id]; return next; });
+    setExpandedOrders((current) => ({ ...current, [order.id]: false }));
+    setDashboardNotice("");
+    if (await setOrderStatus(order.id, "pending")) {
+      setDashboardNotice(`Order ${order.id} (${order.customer.name}) moved back to Pending.`);
     }
   };
 
@@ -816,6 +841,11 @@ export default function Admin() {
                           {o.customer.deliverySlot ? `, ${deliverySlotLabel(o.customer.deliverySlot)}` : ""}
                         </div>
                       )}
+                      {o.status === "pending" && deliveryTimeHasStarted(o.customer.deliveryDate, o.customer.deliverySlot) && (
+                        <p role="note" className="mt-1 max-w-sm rounded-md border border-red-200 bg-red-50 px-2 py-1 text-xs font-medium text-red-700">
+                          The requested delivery time has started or passed. Confirm a new time with the customer before accepting.
+                        </p>
+                      )}
                       {o.customer.mode === "Delivery" && o.customer.address && (
                         <div className="flex items-start gap-1.5 text-green-800/70 text-xs mt-1 max-w-sm min-w-0">
                           <MapPin className="w-3 h-3 mt-0.5 shrink-0" />
@@ -1034,6 +1064,15 @@ export default function Admin() {
                             <Check className="w-3.5 h-3.5" /> {expandedOrders[o.id] ? "Accept full order" : "Accept"}
                           </button>
                         </>
+                      )}
+                      {o.status === "declined" && (
+                        <button
+                          type="button"
+                          onClick={() => reopenDeclinedOrder(o)}
+                          className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm font-medium border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" /> Move to pending
+                        </button>
                       )}
                       {o.status === "accepted" && (
                         <button
